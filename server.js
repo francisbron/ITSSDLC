@@ -4,6 +4,8 @@ const express = require("express");
 const path = require("path");
 const mongoose = require("mongoose");
 const crypto = require("node:crypto");
+const https = require("node:https");
+const fs = require("node:fs");
 const session = require("express-session");
 const MongoStore = require("connect-mongo");
 const helmet = require("helmet");
@@ -76,10 +78,17 @@ app.use(express.static(path.join(__dirname, "public"), { index: false, dotfiles:
 
 async function startServer() {
   const mongoUri = process.env.MONGODB_URI || "mongodb://localhost:27017/mydatabase?replicaSet=rs0";
-  const secret = process.env.SESSION_SECRET || (!isProd ? crypto.randomBytes(32).toString("hex") : null);
-  if (!secret || secret.length < 32 || secret.startsWith("PASTE_")) {
+  const secret = process.env.SESSION_SECRET;
+  if (!secret || secret.length < 32 || /^(PASTE_|REPLACE_)/.test(secret)) {
     throw new Error("Set SESSION_SECRET to a cryptographically random value (not the example placeholder)");
   }
+
+  // Fail before connecting to MongoDB if local TLS files are missing.
+  const tlsOptions = {
+    key: fs.readFileSync(path.resolve(__dirname, process.env.TLS_KEY_PATH || "certs/localhost-key.pem")),
+    cert: fs.readFileSync(path.resolve(__dirname, process.env.TLS_CERT_PATH || "certs/localhost.pem")),
+    minVersion: "TLSv1.3"
+  };
 
   await mongoose.connect(mongoUri, {
     maxPoolSize: 10,
@@ -104,7 +113,7 @@ async function startServer() {
     rolling: true,
     cookie: {
       httpOnly: true,
-      secure: isProd,
+      secure: true,
       sameSite: "strict",
       maxAge: SESSION_IDLE_MS
     }
@@ -112,6 +121,7 @@ async function startServer() {
 
   app.use((req, res, next) => {
     const now = Date.now();
+    res.set("Cache-Control", "no-store");
     if (req.session.user) {
       const lastAction = req.session.lastUserActionAt || req.session.loggedInAt || now;
       const firstLogin = req.session.loggedInAt || now;
@@ -168,8 +178,12 @@ async function startServer() {
     return res.status(500).send("Internal server error");
   });
 
-  app.listen(Number(process.env.PORT || 3000), () => {
-    console.log(`Server running on port ${process.env.PORT || 3000}`);
+  const port = Number(process.env.PORT || 3000);
+  const host = process.env.HOST || "127.0.0.1";
+  const server = https.createServer(tlsOptions, app);
+  server.on("error", err => { console.error("HTTPS listener failed:", err); process.exit(1); });
+  server.listen(port, host, () => {
+    console.log(`HTTPS server running at https://localhost:${port} (bound to ${host})`);
   });
 }
 startServer().catch(err => { console.error("Server startup failed:", err); process.exit(1); });

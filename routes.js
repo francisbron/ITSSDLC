@@ -341,11 +341,21 @@ function requireLogin(req, res, next) {
 }
 
 // Middleware - checks if technician
-function requireTechnician(req, res, next) {
-    if (!req.session.user || req.session.user.role !== 'technician' && req.session.user.role !== 'admin') {
+async function requireTechnician(req, res, next) {
+    if (!req.session.user || !isValidObjectId(req.session.user.id)) {
         return res.status(403).send("Technician authorization required");
     }
-    next();
+    try {
+        const currentUser = await userModel.findById(req.session.user.id).select("role").lean();
+        if (!currentUser || !isStaff(currentUser)) {
+            if (currentUser) req.session.user.role = currentUser.role;
+            return res.status(403).send("Technician authorization required");
+        }
+        req.session.user.role = currentUser.role;
+        next();
+    } catch (err) {
+        next(err);
+    }
 }
 
 // Only disclose seat occupancy; never student emails or names in this API.
